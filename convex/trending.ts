@@ -2,13 +2,12 @@
 
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
-import { generateContentWithGemini } from "./openrouter";
 import {
-  aiObservabilityOptions,
-  createAIClient,
-  createAIObservabilityContext,
-  flushAIObservability,
-} from "./ai_observability";
+  callOpenRouter,
+  DEEPSEEK_V4_FLASH_MODEL,
+  generateContentWithGemini,
+} from "./openrouter";
+import { createAIObservabilityContext } from "./ai_observability";
 
 // ---------------------------------------------------------------------------
 // Main action — scrape + AI extraction
@@ -24,13 +23,10 @@ import {
 export const refresh_trending_topics = internalAction({
   args: {},
   handler: async (ctx) => {
-    const deepseek_key = process.env.DEEPSEEK_API_KEY;
     const openrouter_key = process.env.OPENROUTER_API_KEY;
 
-    if (!deepseek_key && !openrouter_key) {
-      console.error(
-        "[Trending] Neither DEEPSEEK_API_KEY nor OPENROUTER_API_KEY is set",
-      );
+    if (!openrouter_key) {
+      console.error("[Trending] OPENROUTER_API_KEY is not set");
       return;
     }
 
@@ -107,36 +103,33 @@ Extract exactly 10 trackable trending topics from this content.`;
 
       let topics_json: any[] = [];
 
-      // Try DeepSeek first
-      if (deepseek_key) {
-        try {
-          const openai: any = createAIClient({
-            baseURL: "https://api.deepseek.com",
-            apiKey: deepseek_key,
-          });
-          const response = await openai.chat.completions.create({
-            model: "deepseek-chat",
-            messages: [
-              { role: "system", content: system_prompt },
-              { role: "user", content: user_prompt },
-            ],
-            response_format: { type: "json_object" },
-            ...aiObservabilityOptions(observability, "deepseek"),
-          });
-          await flushAIObservability();
-          const text = response.choices[0].message.content?.trim() ?? "";
-          const parsed = JSON.parse(text);
-          topics_json = Array.isArray(parsed)
-            ? parsed
-            : (parsed.topics ?? parsed.data ?? Object.values(parsed)[0] ?? []);
-          console.log(`[Trending] DeepSeek returned ${topics_json.length} topics for ${country.code}`);
-        } catch (err) {
-          console.warn(`[Trending] DeepSeek failed for ${country.code}, trying Gemini fallback:`, err);
-        }
+      // Try DeepSeek V4.1 Flash via OpenRouter first
+      try {
+        const text = await callOpenRouter(
+          [
+            { role: "system", content: system_prompt },
+            { role: "user", content: user_prompt },
+          ],
+          DEEPSEEK_V4_FLASH_MODEL,
+          observability,
+          { response_format: { type: "json_object" } },
+        );
+        const parsed = JSON.parse(text.trim());
+        topics_json = Array.isArray(parsed)
+          ? parsed
+          : (parsed.topics ?? parsed.data ?? Object.values(parsed)[0] ?? []);
+        console.log(
+          `[Trending] DeepSeek via OpenRouter returned ${topics_json.length} topics for ${country.code}`,
+        );
+      } catch (err) {
+        console.warn(
+          `[Trending] DeepSeek via OpenRouter failed for ${country.code}, trying Gemini fallback:`,
+          err,
+        );
       }
 
       // Gemini fallback
-      if (topics_json.length === 0 && openrouter_key) {
+      if (topics_json.length === 0) {
         try {
           let text = await generateContentWithGemini(
             user_prompt,

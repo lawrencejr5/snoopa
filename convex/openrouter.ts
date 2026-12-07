@@ -8,9 +8,15 @@ import {
   type AIObservabilityContext,
 } from "./ai_observability";
 
+export const DEEPSEEK_V4_FLASH_MODEL = "deepseek/deepseek-v4.1-flash";
+
 export interface OpenRouterMessage {
   role: "system" | "user" | "assistant";
   content: string;
+}
+
+export interface OpenRouterOptions {
+  response_format?: { type: "json_object" | "text" };
 }
 
 /**
@@ -22,6 +28,7 @@ export async function callOpenRouter(
   observability: AIObservabilityContext = createAIObservabilityContext(
     `openrouter-${crypto.randomUUID()}`,
   ),
+  options?: OpenRouterOptions,
 ): Promise<string> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
@@ -39,6 +46,9 @@ export async function callOpenRouter(
   const response: any = await (client as any).chat.completions.create({
     model,
     messages,
+    ...(options?.response_format
+      ? { response_format: options.response_format }
+      : {}),
     ...aiObservabilityOptions(observability, "openrouter"),
   });
   await flushAIObservability();

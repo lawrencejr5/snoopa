@@ -1,10 +1,12 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { callOpenRouter, generateContentWithGemini, OpenRouterMessage } from "./openrouter";
 import {
-  aiObservabilityOptions,
-  createAIClient,
+  callOpenRouter,
+  DEEPSEEK_V4_FLASH_MODEL,
+  generateContentWithGemini,
+  OpenRouterMessage,
+} from "./openrouter";
+import {
   createAIObservabilityContext,
-  flushAIObservability,
   type AIObservabilityContext,
 } from "./ai_observability";
 import { v } from "convex/values";
@@ -590,21 +592,6 @@ function _trimHistory(messages: any[]): any[] {
   return [...messages.slice(0, 2), ...messages.slice(-4)];
 }
 
-function _initAIClients() {
-  const openrouter_api_key = process.env.OPENROUTER_API_KEY;
-  const deepseek_api_key = process.env.DEEPSEEK_API_KEY;
-  if (!openrouter_api_key || !deepseek_api_key) {
-    throw new Error(
-      `${!openrouter_api_key ? "OPENROUTER_API_KEY" : "DEEPSEEK_API_KEY"} is not set in environment variables`,
-    );
-  }
-  const openai: any = createAIClient({
-    baseURL: "https://api.deepseek.com",
-    apiKey: deepseek_api_key,
-  });
-  return { openai };
-}
-
 /** Builds the system instruction string based on intent and user profile. */
 function _buildSystemPrompt(intent: Intent, user: any): string {
   const fullname = user?.fullname || "User";
@@ -687,34 +674,22 @@ function _buildOpenAIMessages(
   ];
 }
 
-/** Runs DeepSeek with a Gemini 2.5 Flash fallback. Returns the response text. */
+/** Runs DeepSeek V4.1 Flash via OpenRouter with a Gemini 3.1 Flash Lite fallback. */
 async function _runAI(
-  openaiMessages: { role: "system" | "user" | "assistant"; content: string }[],
-  openai: any,
-  messages: any[],
-  userPrompt: string,
-  instructions: string,
+  openaiMessages: OpenRouterMessage[],
   observability: AIObservabilityContext,
 ): Promise<string> {
-  // Primary: DeepSeek
+  // Primary: DeepSeek V4.1 Flash via OpenRouter
   try {
-    const result: any = await Promise.race([
-      openai.chat.completions.create({
-        model: "deepseek-v4-flash",
-        messages: openaiMessages,
-        ...aiObservabilityOptions(observability, "deepseek"),
-      }),
+    const text = (await Promise.race([
+      callOpenRouter(openaiMessages, DEEPSEEK_V4_FLASH_MODEL, observability),
       timeout(20_000),
-    ]);
-    await flushAIObservability();
-    const text = result.choices[0].message.content ?? "";
-    console.log(
-      `✅ Success (deepseek-chat) - Input: ${result.usage?.prompt_tokens}, Output: ${result.usage?.completion_tokens}`,
-    );
+    ])) as string;
+    console.log(`✅ Success (${DEEPSEEK_V4_FLASH_MODEL} via OpenRouter)`);
     return text;
   } catch (error: any) {
     console.warn(
-      `⚠️ DeepSeek failed or timed out:`,
+      `⚠️ DeepSeek via OpenRouter failed or timed out:`,
       error.message?.split(":")[0] || error.message || "Unknown error",
     );
   }
@@ -1250,7 +1225,6 @@ export const send_message = action({
     }
 
     // 6. Build prompt and run AI
-    const { openai } = _initAIClients();
     const user = await ctx.runQuery(api.users.get_current_user);
     const instructions = _buildSystemPrompt(intent, user);
     const userPrompt =
@@ -1265,14 +1239,7 @@ export const send_message = action({
 
     let response_text: string;
     try {
-      response_text = await _runAI(
-        openaiMessages,
-        openai,
-        messages,
-        userPrompt,
-        instructions,
-        observability,
-      );
+      response_text = await _runAI(openaiMessages, observability);
     } catch {
       const error_message = "Sorry, I'm having trouble responding to you";
       await ctx.runMutation(internal.chat.save_message, {
@@ -1406,29 +1373,22 @@ async function _parseWatchlistPrompt(
   time_range?: "day" | "any_time";
   final_snoop_text: string;
 }> {
-  const { openai } = _initAIClients();
-
   let response_text = "";
 
-  // Primary: DeepSeek
+  // Primary: DeepSeek V4.1 Flash via OpenRouter
   try {
-    const result: any = await Promise.race([
-      openai.chat.completions.create({
-        model: "deepseek-v4-flash",
-        messages: [
-          { role: "system", content: instructions },
-          { role: "user", content: prompt },
-        ],
-        ...aiObservabilityOptions(observability, "deepseek"),
-      }),
+    const primaryMessages: OpenRouterMessage[] = [
+      { role: "system", content: instructions },
+      { role: "user", content: prompt },
+    ];
+    response_text = (await Promise.race([
+      callOpenRouter(primaryMessages, DEEPSEEK_V4_FLASH_MODEL, observability),
       timeout(20_000),
-    ]);
-    await flushAIObservability();
-    response_text = result.choices[0].message.content ?? "";
-    console.log(`✅ Success (deepseek-chat)`);
+    ])) as string;
+    console.log(`✅ Success (${DEEPSEEK_V4_FLASH_MODEL} via OpenRouter)`);
   } catch (error: any) {
     console.warn(
-      `⚠️ DeepSeek failed or timed out:`,
+      `⚠️ DeepSeek via OpenRouter failed or timed out:`,
       error.message?.split(":")[0] || error.message || "Unknown error",
     );
     // Fallback: Gemini 3.1 Flash Lite via OpenRouter

@@ -1,9 +1,10 @@
-import { generateContentWithGemini } from "./openrouter";
 import {
-  aiObservabilityOptions,
-  createAIClient,
+  callOpenRouter,
+  DEEPSEEK_V4_FLASH_MODEL,
+  generateContentWithGemini,
+} from "./openrouter";
+import {
   createAIObservabilityContext,
-  flushAIObservability,
   type AIObservabilityContext,
 } from "./ai_observability";
 import { v } from "convex/values";
@@ -202,16 +203,11 @@ async function generateBrief(
   watchlistTitle: string,
   condition: string,
   headlines: VerifiedHeadline[],
-  deepseekKey: string,
   recentBriefs: string[] = [],
   observability: AIObservabilityContext = createAIObservabilityContext(
     `watchlist-brief-${crypto.randomUUID()}`,
   ),
 ): Promise<string> {
-  const openai: any = createAIClient({
-    baseURL: "https://api.deepseek.com",
-    apiKey: deepseekKey,
-  });
 
   const headlineList = headlines
     .map(
@@ -241,16 +237,15 @@ async function generateBrief(
     If ALL of the above is already covered by what the user already knows, reply with exactly: ${NO_NEW_INFO_SENTINEL}`;
 
   try {
-    const response = await openai.chat.completions.create({
-      model: "deepseek-v4-flash",
-      messages: [
+    const text = await callOpenRouter(
+      [
         { role: "system", content: systemInstructions },
         { role: "user", content: userPrompt },
       ],
-      ...aiObservabilityOptions(observability, "deepseek"),
-    });
-    await flushAIObservability();
-    return response.choices[0].message.content?.trim() ?? headlines[0].title;
+      DEEPSEEK_V4_FLASH_MODEL,
+      observability,
+    );
+    return text.trim() || headlines[0].title;
   } catch (err) {
     console.warn(
       "DeepSeek primary model failed, falling back to gemini-2.5-flash-lite",
@@ -617,7 +612,6 @@ async function _runGeneralSearch(
 async function _dispatchAlerts(
   ctx: any,
   verifiedByItem: Map<string, { item: any; headlines: VerifiedHeadline[] }>,
-  deepseekKey: string,
 ): Promise<number> {
   const PUSH_PREFIXES = [
     "New intel on",
@@ -642,7 +636,6 @@ async function _dispatchAlerts(
       item.title,
       item.condition,
       headlines,
-      deepseekKey,
       recent_briefs,
       createAIObservabilityContext(`watchlist:${item._id}`, item.user_id),
     );
@@ -717,9 +710,8 @@ export const run_firehose = internalAction({
   args: { tier: v.number() },
   handler: async (ctx, args) => {
     const openrouterKey = process.env.OPENROUTER_API_KEY;
-    const deepseekKey = process.env.DEEPSEEK_API_KEY;
-    if (!openrouterKey || !deepseekKey) {
-      console.error("Missing OPENROUTER_API_KEY or DEEPSEEK_API_KEY");
+    if (!openrouterKey) {
+      console.error("Missing OPENROUTER_API_KEY");
       return;
     }
 
@@ -842,7 +834,7 @@ export const run_firehose = internalAction({
     }
 
     // 7. Generate briefs + dispatch alerts (chat, notification, push)
-    const totalAlerts = await _dispatchAlerts(ctx, verifiedByItem, deepseekKey);
+    const totalAlerts = await _dispatchAlerts(ctx, verifiedByItem);
 
     // 8. Deduct 1 snoop for each successfully processed item
     for (const item of itemsToProcess) {
