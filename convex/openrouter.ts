@@ -8,7 +8,7 @@ import {
   type AIObservabilityContext,
 } from "./ai_observability";
 
-export const DEEPSEEK_V4_FLASH_MODEL = "deepseek/deepseek-v4.1-flash";
+export const DEEPSEEK_V4_FLASH_MODEL = "deepseek/deepseek-v4.1-flash-1017";
 
 export interface OpenRouterMessage {
   role: "system" | "user" | "assistant";
